@@ -6,17 +6,27 @@ XR Probe is a no-build WebXR capability readout for headset-browser testing. It 
 
 Open <https://ibrews.github.io/xr-probe/> on a headset, tap **Enter VR**, and photograph the panel. After leaving XR, copy the retained JSON snapshot for closer comparison.
 
+**Copy JSON** also works before entering XR. The export contains browser capabilities and any per-mode support-check errors. After a sampled session it also includes the last frame's fields at the top level. `requestedOptionalFeatures` records what the probe asked for, `enabledFeaturesReported` tells you whether the runtime supplied a grant list, and each input source reports its observed hand and ray data.
+
+If the runtime rejects the session options with `TypeError` or `NotSupportedError`, the affected button offers a retry without optional features. Each attempt takes a fresh click. Starting a new presentation resets its frame history and input-event counts.
+
 ## Things to Try
 
 1. Enter once with hands and once with controllers; compare the input-source rows.
 2. Add `?ar=1` to the URL to make immersive AR the default when the browser supports it.
 3. Compare the Quest 3 and Vision Pro view FOV, framebuffer, and frame-rate values.
 4. Pinch or press Select and confirm the panel moves back in front of your current head pose.
-5. On a gaze-capable headset (Meta VR Glasses, and eye-tracked Quest variants), look for a `gaze [eye-gaze]` source row with `ray:live`. A gaze source never fires select — a hand's pinch commits it — so if one appears, hand-tracked apps should aim with it rather than the pinching hand's own ray.
+5. On a gaze-capable headset, look for a `gaze [eye-gaze]` source row with `ray:live`. Pinch and check which input source increments the select count.
 
 ## Test
 
-The test uses IWER 2.5 and Playwright from a checkout that provides both packages:
+Run the headless regression suite offline with Node and its built-in test runner.
+
+```sh
+node --test tests/*.test.mjs
+```
+
+The separate browser integration test uses IWER 2.5 and Playwright from a checkout that provides both packages. It opens the static site in Chrome and loads Three.js from the site's pinned CDN URL.
 
 ```sh
 NODE_MODULES=/path/to/node_modules node tests/iwer-probe.mjs hand

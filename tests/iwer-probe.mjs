@@ -1,9 +1,9 @@
 import { createReadStream, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { extname, join, normalize } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const nm = process.env.NODE_MODULES || '/Users/alex/GH/isle-webxr/node_modules';
 const { chromium } = await import(pathToFileURL(`${nm}/playwright/index.mjs`).href);
 const iwer = readFileSync(process.env.IWER_JS || `${nm}/iwer/build/iwer.min.js`, 'utf8');
@@ -17,14 +17,20 @@ const check = (name, ok, detail = '') => {
 };
 
 const server = createServer((request, response) => {
-  const pathname = new URL(request.url, 'http://localhost').pathname;
-  if (pathname === '/favicon.ico') {
-    response.writeHead(204).end();
+  let relative;
+  try {
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    if (pathname === '/favicon.ico') {
+      response.writeHead(204).end();
+      return;
+    }
+    relative = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
+  } catch {
+    response.writeHead(400).end('Invalid path');
     return;
   }
-  const relative = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
   const file = normalize(join(root, relative));
-  if (!file.startsWith(`${root}/`) || !statSafe(file)) {
+  if (!file.startsWith(`${root}${sep}`) || !statSafe(file)) {
     response.writeHead(404).end('Not found');
     return;
   }
@@ -62,7 +68,7 @@ navigator.xr.requestSession = async (...args) => {
   return session;
 };` });
   const page = await context.newPage();
-  page.on('pageerror', error => console.log('pageerror:', error.message));
+  page.on('pageerror', error => check('uncaught page exception', false, error.message));
   page.on('console', message => {
     if (message.type() === 'error' || message.text().startsWith('Error:')) console.log(`console:${message.type()}:`, message.text());
   });
@@ -88,7 +94,7 @@ navigator.xr.requestSession = async (...args) => {
     check('reports a gaze source alongside two hands', gaze.length === 1 && hands.length === 2,
       snapshot.inputSources.map(source => `${source.targetRayMode}${source.hand.present ? '+hand' : ''}`).join(', '));
     check('gaze ray is live', gaze[0]?.targetRayPose === true);
-    check('gaze has no gamepad (it never selects)', gaze[0] && gaze[0].gamepad === null);
+    check('gaze has no gamepad', gaze[0] && gaze[0].gamepad === null);
     check('gaze-tracking reported as enabled', snapshot.enabledFeatures.some(f => f === 'gaze-tracking' || f === 'eye-tracking'), JSON.stringify(snapshot.enabledFeatures));
     // Not checked: the glasses' asymmetric view (37/37 across, 25 up, 43 down).
     // IWER 2.5 applies it as a visibility MASK over an ordinary, Quest-shaped
@@ -113,6 +119,9 @@ navigator.xr.requestSession = async (...args) => {
   await page.screenshot({ path: screenshot });
   console.log(`SCREENSHOT  ${screenshot}`);
   await page.evaluate(() => window.xrDevice.activeSession.end());
+  await page.waitForFunction(() => !document.body.classList.contains('presenting') && !document.querySelector('#enter').disabled);
+  const report = await page.locator('#json').inputValue();
+  check('retains the last frame for export', JSON.parse(report).timestamp === await page.evaluate(() => window.__probe.snapshot.timestamp));
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));
