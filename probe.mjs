@@ -158,15 +158,23 @@ function sessionOptions(mode, overlayRoot) {
   };
 }
 
-async function resolveReferenceSpaces(session) {
-  const entries = await Promise.all(referenceSpaceTypes.map(async type => {
+// A runtime may leave one space pending forever. Stop waiting after the time
+// limit so the panel still renders; a space that arrives later is recorded in
+// the same object, and until then the snapshot reports it as "pending".
+async function resolveReferenceSpaces(session, timeout) {
+  const spaces = {};
+  const settled = Promise.all(referenceSpaceTypes.map(async type => {
     try {
-      return [type, await session.requestReferenceSpace(type)];
+      spaces[type] = await session.requestReferenceSpace(type);
     } catch (error) {
-      return [type, { error: error?.name || 'Error' }];
+      spaces[type] = { error: error?.name || 'Error' };
     }
   }));
-  return Object.fromEntries(entries);
+  let timer;
+  const expired = new Promise(resolve => { timer = setTimeout(resolve, timeout); });
+  await Promise.race([settled, expired]);
+  clearTimeout(timer);
+  return spaces;
 }
 
 function showReport(dom, capabilities, snapshot) {
@@ -192,7 +200,7 @@ export async function copyReport(dom, clipboard) {
   }
 }
 
-export function createProbe({ xr, dom, body, capabilities, preferAR, attach, positionPanel, drawPanel }) {
+export function createProbe({ xr, dom, body, capabilities, preferAR, attach, positionPanel, drawPanel, spaceTimeout = 2000 }) {
   const probe = { snapshot: null, log: [] };
   const basicRetry = new Set();
   const vr = 'immersive-vr';
@@ -266,7 +274,7 @@ export function createProbe({ xr, dom, body, capabilities, preferAR, attach, pos
     try {
       state.session.addEventListener('end', finish);
       for (const type of Object.keys(state.eventCounts)) state.session.addEventListener(type, count);
-      state.refSpaces = await resolveReferenceSpaces(state.session);
+      state.refSpaces = await resolveReferenceSpaces(state.session, spaceTimeout);
       if (active !== state) return;
       const type = ['local-floor', 'local', 'viewer'].find(type => state.refSpaces[type] && !state.refSpaces[type].error);
       if (!type) throw new Error('No usable XR reference space.');

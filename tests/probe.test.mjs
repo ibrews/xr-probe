@@ -185,6 +185,23 @@ test('renderer setup failure ends the granted session and removes all probe list
   assert.equal(probe.snapshot, null);
 });
 
+test('a reference space that never settles is reported as pending without blocking the session', async () => {
+  const late = deferred();
+  const session = new Session();
+  session.requestReferenceSpace = type => type === 'bounded-floor' ? late.promise : { type };
+  const { enter, onFrame, probe, classes } = setup({ xr: { requestSession: async () => session }, spaceTimeout: 5 });
+  await enter(vr);
+  assert.ok(classes.has('presenting'));
+  onFrame(1000, frame(session));
+  assert.equal(probe.snapshot.referenceSpaces['bounded-floor'], 'pending');
+  assert.equal(probe.snapshot.referenceSpaces['local-floor'], 'ok');
+  late.resolve({});
+  await late.promise;
+  await Promise.resolve();
+  onFrame(2000, frame(session));
+  assert.equal(probe.snapshot.referenceSpaces['bounded-floor'], 'ok');
+});
+
 test('an ended session resolving reference spaces cannot overwrite its successor', async () => {
   const first = new Session(), second = new Session();
   const started = deferred(), late = deferred();
