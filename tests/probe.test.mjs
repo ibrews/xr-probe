@@ -202,6 +202,35 @@ test('a reference space that never settles is reported as pending without blocki
   assert.equal(probe.snapshot.referenceSpaces['bounded-floor'], 'ok');
 });
 
+test('a runtime slower than the time limit still starts once a usable space arrives', async () => {
+  const local = deferred();
+  const session = new Session();
+  session.requestReferenceSpace = type => type === 'local' ? local.promise : new Promise(() => {});
+  const attached = [];
+  const { enter, classes, dom } = setup({
+    xr: { requestSession: async () => session }, spaceTimeout: 50,
+    attach: (_, type) => { attached.push(type); return {}; },
+  });
+  const entering = enter(vr);
+  setTimeout(() => local.resolve({}), 90);
+  await entering;
+  assert.equal(session.ended, 0);
+  assert.equal(dom.error.textContent, '');
+  assert.deepEqual(attached, ['local']);
+  assert.ok(classes.has('presenting'));
+});
+
+test('a session whose spaces never settle ends with an error instead of staying blank', async () => {
+  const session = new Session();
+  session.requestReferenceSpace = () => new Promise(() => {});
+  const { enter, dom, classes } = setup({ xr: { requestSession: async () => session }, spaceTimeout: 5 });
+  await enter(vr);
+  assert.equal(session.ended, 1);
+  assert.match(dom.error.textContent, /No usable XR reference space/);
+  assert.equal(classes.size, 0);
+  assert.equal(dom.enter.disabled, false);
+});
+
 test('an ended session resolving reference spaces cannot overwrite its successor', async () => {
   const first = new Session(), second = new Session();
   const started = deferred(), late = deferred();

@@ -11,6 +11,8 @@ const optionalFeatures = [
   'gaze-tracking', 'eye-tracking',
 ];
 const referenceSpaceTypes = ['viewer', 'local', 'local-floor', 'bounded-floor', 'unbounded'];
+// Spaces the panel can render in, best first.
+const renderSpaceTypes = ['local-floor', 'local', 'viewer'];
 
 function fovForView(view) {
   const m = view.projectionMatrix;
@@ -158,21 +160,35 @@ function sessionOptions(mode, overlayRoot) {
   };
 }
 
-// A runtime may leave one space pending forever. Stop waiting after the time
-// limit so the panel still renders; a space that arrives later is recorded in
-// the same object, and until then the snapshot reports it as "pending".
+// A runtime may leave one space pending forever. After the time limit, go on as
+// soon as there is a space to render with; a space that arrives later is recorded
+// in the same object, and until then the snapshot reports it as "pending". A
+// slow runtime with no usable space yet gets five times the limit.
 async function resolveReferenceSpaces(session, timeout) {
   const spaces = {};
-  const settled = Promise.all(referenceSpaceTypes.map(async type => {
-    try {
-      spaces[type] = await session.requestReferenceSpace(type);
-    } catch (error) {
-      spaces[type] = { error: error?.name || 'Error' };
-    }
-  }));
   let timer;
-  const expired = new Promise(resolve => { timer = setTimeout(resolve, timeout); });
-  await Promise.race([settled, expired]);
+  await new Promise(resolve => {
+    let expired = false;
+    const check = () => {
+      const usable = renderSpaceTypes.some(type => spaces[type] && !spaces[type].error);
+      if (referenceSpaceTypes.every(type => spaces[type]) || (expired && usable)) resolve();
+    };
+    timer = setTimeout(() => {
+      expired = true;
+      timer = setTimeout(resolve, timeout * 4);
+      check();
+    }, timeout);
+    for (const type of referenceSpaceTypes) {
+      (async () => {
+        try {
+          spaces[type] = await session.requestReferenceSpace(type);
+        } catch (error) {
+          spaces[type] = { error: error?.name || 'Error' };
+        }
+        check();
+      })();
+    }
+  });
   clearTimeout(timer);
   return spaces;
 }
@@ -276,7 +292,7 @@ export function createProbe({ xr, dom, body, capabilities, preferAR, attach, pos
       for (const type of Object.keys(state.eventCounts)) state.session.addEventListener(type, count);
       state.refSpaces = await resolveReferenceSpaces(state.session, spaceTimeout);
       if (active !== state) return;
-      const type = ['local-floor', 'local', 'viewer'].find(type => state.refSpaces[type] && !state.refSpaces[type].error);
+      const type = renderSpaceTypes.find(type => state.refSpaces[type] && !state.refSpaces[type].error);
       if (!type) throw new Error('No usable XR reference space.');
       state.referenceSpace = state.refSpaces[type];
       // Three shares renderer state across sessions, even while setSession awaits.
