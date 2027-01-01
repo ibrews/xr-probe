@@ -34,310 +34,110 @@
     </div>
     <div id="error" role="alert"></div>
     <pre id="readout">Collecting browser capabilities…</pre>
-    <textarea id="json" hidden readonly aria-label="Last XR snapshot JSON"></textarea>
+    <textarea id="json" hidden readonly aria-label="XR probe report JSON"></textarea>
   </main>
   <canvas id="xr-canvas"></canvas>
 
   <script type="module">
-    import * as THREE from 'three';
+    import { collectCapabilities, copyReport, createProbe } from './probe.mjs';
 
-    const optionalFeatures = [
-      'local-floor', 'bounded-floor', 'unbounded', 'hand-tracking', 'layers',
-      'dom-overlay', 'anchors', 'hit-test', 'depth-sensing', 'plane-detection',
-      'mesh-detection', 'light-estimation', 'camera-access', 'secondary-views',
-      // Round 4 (2026-09-29): Alex's hands-on found the Meta VR Glasses offer
-      // tracked hands, a gaze ray, and both. A continuous gaze source
-      // (targetRayMode 'gaze') is only granted when asked for, so without
-      // these two the probe could never report whether gaze exists. Plain
-      // optional strings, which the WebXR spec says a UA ignores when
-      // unsupported. No device run has confirmed that on the glasses.
-      'gaze-tracking', 'eye-tracking',
-    ];
-    const referenceSpaceTypes = ['viewer', 'local', 'local-floor', 'bounded-floor', 'unbounded'];
     const dom = {
-      enter: document.querySelector('#enter'), enterAR: document.querySelector('#enter-ar'),
+      enter: document.querySelector('#enter'), secondary: document.querySelector('#enter-ar'),
       copy: document.querySelector('#copy'), readout: document.querySelector('#readout'),
       json: document.querySelector('#json'), error: document.querySelector('#error'),
     };
-    const probe = window.__probe = { snapshot: null, log: [] };
-    const capabilities = {};
-    const eventCounts = { selectstart: {}, select: {}, squeeze: {} };
-    const refSpaces = {};
-    let session = null;
-    let baseLayer = null;
-    let lastSnapshotAt = 0;
-    let placePanel = false;
 
-    const renderer = new THREE.WebGLRenderer({ canvas: document.querySelector('#xr-canvas'), antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    renderer.setSize(innerWidth, innerHeight);
-    renderer.xr.enabled = true;
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x07131d);
-    const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 100);
-    camera.position.set(0, 1.6, 0);
-    scene.add(new THREE.GridHelper(12, 24, 0x2086a0, 0x123947));
+    addEventListener('error', event => { dom.error.textContent = event.message || String(event.error || event.type); });
+    addEventListener('unhandledrejection', event => { dom.error.textContent = String(event.reason); });
 
-    const panelCanvas = document.createElement('canvas');
-    panelCanvas.width = 1536;
-    panelCanvas.height = 1024;
-    const panelContext = panelCanvas.getContext('2d');
-    const panelTexture = new THREE.CanvasTexture(panelCanvas);
-    panelTexture.colorSpace = THREE.SRGBColorSpace;
-    const panel = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.6, 1.6 * panelCanvas.height / panelCanvas.width),
-      new THREE.MeshBasicMaterial({ map: panelTexture, transparent: false, side: THREE.DoubleSide }),
-    );
-    panel.position.set(0, 1.6, -1.5);
-    scene.add(panel);
-
-    addEventListener('resize', () => {
-      camera.aspect = innerWidth / innerHeight;
-      camera.updateProjectionMatrix();
+    function createScene(THREE, canvas, gl, onFrame) {
+      const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: true, alpha: true });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
       renderer.setSize(innerWidth, innerHeight);
-    });
+      renderer.xr.enabled = true;
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x07131d);
+      const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 100);
+      camera.position.set(0, 1.6, 0);
+      scene.add(new THREE.GridHelper(12, 24, 0x2086a0, 0x123947));
 
-    addEventListener('error', event => showError(event.message || String(event.error || event.type)));
-    addEventListener('unhandledrejection', event => showError(String(event.reason)));
+      const panelCanvas = document.createElement('canvas');
+      panelCanvas.width = 1536;
+      panelCanvas.height = 1024;
+      const panelContext = panelCanvas.getContext('2d');
+      const panelTexture = new THREE.CanvasTexture(panelCanvas);
+      panelTexture.colorSpace = THREE.SRGBColorSpace;
+      const panel = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.6, 1.6 * panelCanvas.height / panelCanvas.width),
+        new THREE.MeshBasicMaterial({ map: panelTexture, transparent: false, side: THREE.DoubleSide }),
+      );
+      panel.position.set(0, 1.6, -1.5);
+      scene.add(panel);
 
-    function showError(message) {
-      dom.error.textContent = `Error: ${message}`;
-      console.error(message);
-    }
-
-    function webGLInfo() {
-      const canvas = document.createElement('canvas');
-      const gl = canvas.getContext('webgl2');
-      if (!gl) return { available: false };
-      const debug = gl.getExtension('WEBGL_debug_renderer_info');
-      return {
-        available: true,
-        vendor: debug ? gl.getParameter(debug.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR),
-        renderer: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
-      };
-    }
-
-    async function collectCapabilities() {
-      Object.assign(capabilities, {
-        userAgent: navigator.userAgent,
-        userAgentDataBrands: navigator.userAgentData?.brands || null,
-        navigatorXR: !!navigator.xr,
-        immersiveVR: navigator.xr ? await navigator.xr.isSessionSupported('immersive-vr').catch(error => error.name) : false,
-        immersiveAR: navigator.xr ? await navigator.xr.isSessionSupported('immersive-ar').catch(error => error.name) : false,
-        navigatorGPU: !!navigator.gpu,
-        webGL2: webGLInfo(),
-        devicePixelRatio,
-        screen: { width: screen.width, height: screen.height, refreshRate: screen.refreshRate ?? null },
+      addEventListener('resize', () => {
+        camera.aspect = innerWidth / innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(innerWidth, innerHeight);
       });
-      dom.readout.textContent = JSON.stringify(capabilities, null, 2);
-      const preferAR = new URLSearchParams(location.search).get('ar') === '1';
-      const defaultMode = preferAR && capabilities.immersiveAR ? 'immersive-ar' : 'immersive-vr';
-      dom.enter.textContent = defaultMode === 'immersive-ar' ? 'Enter AR' : 'Enter VR';
-      dom.enter.dataset.mode = defaultMode;
-      dom.enter.disabled = !capabilities[defaultMode === 'immersive-ar' ? 'immersiveAR' : 'immersiveVR'];
-      dom.enterAR.hidden = preferAR || !capabilities.immersiveAR;
-    }
 
-    const sourceKey = source => `${source.targetRayMode || 'unknown'}:${source.handedness || 'none'}`;
-    function countEvent(type, event) {
-      const key = sourceKey(event.inputSource);
-      eventCounts[type][key] = (eventCounts[type][key] || 0) + 1;
-      if (type === 'select') placePanel = true;
-    }
-
-    async function resolveReferenceSpaces(xrSession) {
-      await Promise.all(referenceSpaceTypes.map(async type => {
-        try {
-          refSpaces[type] = await xrSession.requestReferenceSpace(type);
-        } catch (error) {
-          refSpaces[type] = { error: error.name || 'Error' };
-        }
-      }));
-    }
-
-    async function enterXR(mode) {
-      dom.error.textContent = '';
-      try {
-        // Round 3 (2026-09-24: Alex reported Enter VR still failing on his own
-        // headset, not the glasses, after round 2's depthSensing fix).
-        // SUSPECTED, never verified on a device: same failure shape, second
-        // landmine. `domOverlay` is ALSO a validated sessionInit
-        // dictionary, not a soft optionalFeatures string, and it was still
-        // attached unconditionally in round 2. The in-session readout has
-        // never used it -- the panel is a WebGL plane with a CanvasTexture
-        // (see placePanel below), fully independent of DOM overlay -- so it
-        // was pure dead weight for VR, just like depthSensing. Only attach it
-        // for AR now; 'dom-overlay' stays in optionalFeatures for VR so the
-        // readout still records whether a runtime would grant it.
-        const sessionInit = { optionalFeatures };
-        if (mode === 'immersive-ar') {
-          sessionInit.domOverlay = { root: document.body };
-          sessionInit.depthSensing = { usagePreference: ['cpu-optimized', 'gpu-optimized'], dataFormatPreference: ['luminance-alpha', 'float32'] };
-        }
-        session = await navigator.xr.requestSession(mode, sessionInit);
-        for (const type of ['selectstart', 'select', 'squeeze']) {
-          session.addEventListener(type, event => countEvent(type, event));
-        }
-        session.addEventListener('end', onSessionEnd, { once: true });
-        await renderer.xr.setSession(session);
-        // Layers-capable runtimes may expose a projection layer instead of an
-        // XRWebGLLayer; Three returns whichever layer owns the stereo target.
-        baseLayer = renderer.xr.getBaseLayer() || session.renderState.baseLayer;
-        await resolveReferenceSpaces(session);
-        document.body.classList.add('presenting');
-        placePanel = true;
-      } catch (error) {
-        showError(`${error.name}: ${error.message}`);
+      function drawPanel(text) {
+        panelContext.fillStyle = '#02080d';
+        panelContext.fillRect(0, 0, panelCanvas.width, panelCanvas.height);
+        panelContext.strokeStyle = '#5ad9ff';
+        panelContext.lineWidth = 10;
+        panelContext.strokeRect(10, 10, panelCanvas.width - 20, panelCanvas.height - 20);
+        panelContext.fillStyle = '#d8fbff';
+        panelContext.font = '30px monospace';
+        text.split('\n').slice(0, 28).forEach((line, index) => panelContext.fillText(line.slice(0, 91), 40, 55 + index * 34));
+        panelTexture.needsUpdate = true;
       }
-    }
 
-    function fovForView(view) {
-      const m = view.projectionMatrix;
-      const l = (m[8] - 1) / m[0];
-      const r = (m[8] + 1) / m[0];
-      const b = (m[9] - 1) / m[5];
-      const t = (m[9] + 1) / m[5];
-      const deg = radians => radians * 180 / Math.PI;
-      return { eye: view.eye, left: deg(Math.atan(-l)), right: deg(Math.atan(r)), up: deg(Math.atan(t)), down: deg(Math.atan(-b)) };
-    }
+      function positionPanel() {
+        const xrCamera = renderer.xr.getCamera(camera);
+        const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCamera.quaternion);
+        panel.position.copy(xrCamera.position).addScaledVector(direction, 1.5);
+        panel.quaternion.copy(xrCamera.quaternion);
+      }
 
-    function describeSource(source, frame, referenceSpace) {
-      const gamepad = source.gamepad;
-      let wristPose = false;
-      let targetRayPose = false;
-      try {
-        const wrist = source.hand?.get('wrist');
-        wristPose = !!(wrist && referenceSpace && frame.getJointPose(wrist, referenceSpace));
-      } catch (_) {}
-      // Is the ray actually live this frame? For a gaze source this is the
-      // difference between "offered" and "tracking your eyes right now".
-      try {
-        targetRayPose = !!(referenceSpace && frame.getPose(source.targetRaySpace, referenceSpace));
-      } catch (_) {}
+      renderer.setAnimationLoop((time, frame) => {
+        onFrame(time, frame);
+        renderer.render(scene, camera);
+      });
       return {
-        handedness: source.handedness,
-        targetRayMode: source.targetRayMode,
-        profiles: [...source.profiles],
-        gamepad: gamepad ? {
-          buttons: gamepad.buttons.length,
-          axes: gamepad.axes.length,
-          pressedIndices: [...gamepad.buttons].map((button, index) => button.pressed ? index : -1).filter(index => index >= 0),
-          axesValues: [...gamepad.axes].map(value => Number.isFinite(value) ? Number(value.toFixed(4)) : value),
-        } : null,
-        hand: source.hand ? { present: true, size: source.hand.size, wristPose } : { present: false, size: 0, wristPose: false },
-        gripSpace: !!source.gripSpace,
-        targetRayPose,
-      };
-    }
-
-    function makeSnapshot(time, frame) {
-      const activeRefSpace = refSpaces['local-floor']?.error ? (refSpaces.local?.error ? refSpaces.viewer : refSpaces.local) : refSpaces['local-floor'];
-      const pose = activeRefSpace && !activeRefSpace.error ? frame.getViewerPose(activeRefSpace) : null;
-      const views = pose ? pose.views.map(fovForView) : [];
-      const left = views.find(view => view.eye === 'left');
-      const right = views.find(view => view.eye === 'right');
-      const reportedFeatures = session.enabledFeatures ? [...session.enabledFeatures] : [];
-      if (!reportedFeatures.includes('hand-tracking') && [...session.inputSources].some(source => source.hand)) reportedFeatures.push('hand-tracking');
-      return {
-        timestamp: new Date().toISOString(),
-        time: Number(time.toFixed(1)),
-        enabledFeatures: reportedFeatures.sort(),
-        environmentBlendMode: session.environmentBlendMode ?? null,
-        interactionMode: session.interactionMode ?? null,
-        visibilityState: session.visibilityState,
-        frameRate: session.frameRate ?? null,
-        supportedFrameRates: session.supportedFrameRates ? [...session.supportedFrameRates] : [],
-        referenceSpaces: Object.fromEntries(referenceSpaceTypes.map(type => [type, refSpaces[type]?.error ? `error:${refSpaces[type].error}` : (refSpaces[type] ? 'ok' : 'pending')])),
-        framebuffer: {
-          width: baseLayer?.framebufferWidth || baseLayer?.textureWidth || 0,
-          height: baseLayer?.framebufferHeight || baseLayer?.textureHeight || 0,
+        async attach(session, type) {
+          renderer.xr.setReferenceSpaceType(type);
+          await renderer.xr.setSession(session);
+          return renderer.xr.getBaseLayer() || session.renderState.baseLayer;
         },
-        fixedFoveation: baseLayer?.fixedFoveation ?? null,
-        views,
-        binocularHorizontalFOV: left && right ? Number((left.left + right.right).toFixed(3)) : null,
-        inputSources: [...session.inputSources].map(source => describeSource(source, frame, activeRefSpace?.error ? null : activeRefSpace)),
-        eventCounts: structuredClone(eventCounts),
+        positionPanel, drawPanel,
       };
     }
 
-    function snapshotText(snapshot) {
-      const lines = [
-        'XR PROBE — ALEX COULOMBE PRESENTS',
-        `mode ${snapshot.environmentBlendMode}  interaction ${snapshot.interactionMode}`,
-        `visibility ${snapshot.visibilityState}  frameRate ${snapshot.frameRate ?? 'n/a'}  supported [${snapshot.supportedFrameRates.join(', ')}]`,
-        `features [${snapshot.enabledFeatures.join(', ')}]`,
-        `refs ${Object.entries(snapshot.referenceSpaces).map(([key, value]) => `${key}:${value}`).join('  ')}`,
-        `framebuffer ${snapshot.framebuffer.width}×${snapshot.framebuffer.height}  foveation ${snapshot.fixedFoveation ?? 'n/a'}`,
-        ...snapshot.views.map(view => `${view.eye || 'none'} FOV L ${view.left.toFixed(1)}° R ${view.right.toFixed(1)}° U ${view.up.toFixed(1)}° D ${view.down.toFixed(1)}°`),
-        `binocular horizontal ${snapshot.binocularHorizontalFOV?.toFixed(1) ?? 'n/a'}°`,
-      ];
-      snapshot.inputSources.forEach((source, index) => {
-        lines.push(`source ${index + 1} ${source.handedness} ${source.targetRayMode} [${source.profiles.join(', ')}]`);
-        lines.push(`  gamepad b:${source.gamepad?.buttons ?? '-'} a:${source.gamepad?.axes ?? '-'} pressed:[${source.gamepad?.pressedIndices?.join(',') ?? ''}] axes:[${source.gamepad?.axesValues?.join(', ') ?? ''}]`);
-        lines.push(`  hand:${source.hand.present} joints:${source.hand.size} wristPose:${source.hand.wristPose} grip:${source.gripSpace} ray:${source.targetRayPose ? 'live' : 'none'}`);
-      });
-      for (const [type, counts] of Object.entries(snapshot.eventCounts)) lines.push(`${type}: ${JSON.stringify(counts)}`);
-      return lines.join('\n');
-    }
-
-    function drawPanel(text) {
-      panelContext.fillStyle = '#02080d';
-      panelContext.fillRect(0, 0, panelCanvas.width, panelCanvas.height);
-      panelContext.strokeStyle = '#5ad9ff';
-      panelContext.lineWidth = 10;
-      panelContext.strokeRect(10, 10, panelCanvas.width - 20, panelCanvas.height - 20);
-      panelContext.fillStyle = '#d8fbff';
-      panelContext.font = '30px monospace';
-      text.split('\n').slice(0, 28).forEach((line, index) => panelContext.fillText(line.slice(0, 91), 40, 55 + index * 34));
-      panelTexture.needsUpdate = true;
-    }
-
-    function positionPanel() {
-      const xrCamera = renderer.xr.getCamera(camera);
-      const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(xrCamera.quaternion);
-      panel.position.copy(xrCamera.position).addScaledVector(direction, 1.5);
-      panel.quaternion.copy(xrCamera.quaternion);
-    }
-
-    function onSessionEnd() {
-      document.body.classList.remove('presenting');
-      session = null;
-      baseLayer = null;
-      const json = JSON.stringify(probe.snapshot, null, 2);
-      dom.readout.textContent = `Last XR snapshot\n\n${json}`;
-      dom.json.value = json;
-      dom.json.hidden = false;
-      dom.copy.hidden = false;
-    }
-
-    renderer.setAnimationLoop((time, frame) => {
-      if (session && frame) {
-        if (placePanel) {
-          positionPanel();
-          placePanel = false;
-        }
-        if (time - lastSnapshotAt >= 250) {
-          lastSnapshotAt = time;
-          const next = makeSnapshot(time, frame);
-          const text = snapshotText(next);
-          probe.snapshot = next;
-          probe.log.push(next);
-          if (probe.log.length > 240) probe.log.shift();
-          drawPanel(text);
-          console.log('XR Probe snapshot', next);
-        }
+    async function start() {
+      const canvas = document.querySelector('#xr-canvas');
+      let gl;
+      let scene;
+      let app;
+      try {
+        gl = canvas.getContext('webgl2', { antialias: true, alpha: true });
+        if (!gl) throw new Error('WebGL 2 is unavailable.');
+        scene = createScene(await import('three'), canvas, gl, (time, frame) => app?.onFrame(time, frame));
+      } catch (error) {
+        dom.error.textContent = `XR rendering unavailable: ${error.message || error}`;
       }
-      renderer.render(scene, camera);
-    });
+      const capabilities = await collectCapabilities(navigator, screen, devicePixelRatio, gl);
+      app = createProbe({
+        xr: navigator.xr, body: document.body, dom, capabilities, ...scene,
+        preferAR: new URLSearchParams(location.search).get('ar') === '1',
+      });
+      window.__probe = app.probe;
+      for (const button of [dom.enter, dom.secondary]) {
+        button.addEventListener('click', () => app.enter(button.dataset.mode));
+      }
+      dom.copy.addEventListener('click', () => copyReport(dom, navigator.clipboard));
+    }
 
-    dom.enter.addEventListener('click', () => enterXR(dom.enter.dataset.mode));
-    dom.enterAR.addEventListener('click', () => enterXR('immersive-ar'));
-    dom.copy.addEventListener('click', async () => {
-      await navigator.clipboard.writeText(dom.json.value);
-      dom.copy.textContent = 'Copied';
-    });
-
-    collectCapabilities().catch(error => showError(error.stack || String(error)));
+    start().catch(error => { dom.error.textContent = String(error); });
   </script>
 </body>
 </html>
